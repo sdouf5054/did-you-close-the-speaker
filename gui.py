@@ -139,7 +139,7 @@ def save_settings(settings: dict):
 # Windows startup shortcut management
 # ---------------------------------------------------------------------------
 def create_startup_shortcut(speaker_on: bool = False):
-    """Create a Windows startup .lnk via PowerShell (no pywin32 needed)."""
+    """Create a Windows startup .lnk."""
     if not IS_WINDOWS:
         return
 
@@ -158,18 +158,19 @@ def create_startup_shortcut(speaker_on: bool = False):
     if speaker_on:
         arguments += " --speaker-on"
 
-    ps_script = (
-        '$ws = New-Object -ComObject WScript.Shell; '
-        f'$sc = $ws.CreateShortcut("{SHORTCUT_PATH}"); '
-        f'$sc.TargetPath = "{target_path}"; '
-        f"$sc.Arguments = '{arguments}'; "
-        f'$sc.WorkingDirectory = "{APP_DIR}"; '
-        f'$sc.IconLocation = "{ICON_PATH}"; '
-        '$sc.Description = "Did You Close the Speaker?"; '
-        '$sc.Save()'
-    )
-    import subprocess
-    subprocess.run(["powershell", "-NoProfile", "-Command", ps_script], capture_output=True)
+    from comtypes.client import CreateObject
+    try:
+        shortcut = CreateObject("WScript.Shell", dynamic=True).CreateShortcut(str(SHORTCUT_PATH))
+        shortcut.TargetPath = target_path
+        shortcut.Arguments = arguments
+        shortcut.WorkingDirectory = str(APP_DIR)
+        shortcut.IconLocation = str(ICON_PATH)
+        shortcut.Description = "Did You Close the Speaker?"
+        shortcut.Save()
+    except Exception as e:
+        logger.error(f"Failed to create startup shortcut: {e}")
+        QMessageBox.warning(None, "Run at startup", f"Could not create the startup shortcut.\n\n{e}")
+        return
     logger.info(f"Startup shortcut created: {SHORTCUT_PATH}")
 
 

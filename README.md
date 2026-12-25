@@ -15,6 +15,7 @@ Automatically turns off speakers **before** PC shutdown/sleep/restart — preven
 | Windows Startup autorun | ✅ |
 | Idle detection (auto speaker off) | ✅ |
 | Auto resume speaker when active | ✅ |
+| Keep speaker on while audio is playing | ✅ |
 | Sleep/Shutdown watchdog | ✅ |
 | Single instance support | ✅ |
 | PyInstaller exe build ready | ✅ |
@@ -23,6 +24,7 @@ Automatically turns off speakers **before** PC shutdown/sleep/restart — preven
 ## Quick Start
 
 ### 1. Install
+Requires Windows and Python 3.11+.
 ```bash
 git clone <your-repo>
 cd did-you-close-the-speaker
@@ -64,11 +66,14 @@ Shutdown  Sleep  Restart
 ```
 ☐ Run at startup
 ☐ Run at startup & Speaker ON
-☐ Turn off speaker before PC shutdown
+☐ Block PC shutdown/restart while speaker is ON
 ☐ Turn off speaker when idle: [15min ▼]
 ☐ Auto turn on speaker when active
+☐ Keep speaker on while audio is playing
         [Close]
 ```
+
+The block option stops a normal Windows shutdown/restart and brings the window up so you can use the Safe buttons. If you choose "Shut down anyway", or the PC goes to sleep, it tries to turn the speaker off first.
 
 **System Tray Menu**:
 ```
@@ -103,7 +108,8 @@ Quit
     "watchdog_enabled": false,
     "idle_timer_enabled": false,
     "idle_timer_minutes": 15,
-    "idle_auto_on": false
+    "idle_auto_on": false,
+    "idle_audio_aware": false
 }
 ```
 
@@ -115,12 +121,14 @@ pyinstaller gui.py \
     -n DYCTSpeaker \
     -w \
     --icon=assets/ico.ico \
-    --add-data "assets;assets" \
-    --add-data "config.json;." \
-    --add-data "settings.json;."
+    --add-data "assets;assets"
+cp config.json dist/DYCTSpeaker/_internal/
 ```
 
-**Result**: `dist/DYCTSpeaker.exe` (single file, portable)
+**Result**: `dist/DYCTSpeaker/` folder; run `DYCTSpeaker.exe` inside it. Without `config.json` the app exits with no message.
+
+- `config.json` holds your Tapo password. Remove it from the folder before sharing the build.
+- Activate your conda/micromamba environment before building. Otherwise DLLs such as `ffi-8.dll` are left out and the exe fails to start.
 
 ## CLI Fallback (main.py)
 
@@ -128,6 +136,7 @@ pyinstaller gui.py \
 python main.py shutdown    # Speaker OFF → Shutdown
 python main.py sleep       # Speaker OFF → Sleep  
 python main.py restart     # Speaker OFF → Restart
+python main.py on          # Speaker ON only
 python main.py off         # Speaker OFF only
 python main.py status      # Check status
 ```

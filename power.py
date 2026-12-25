@@ -1,6 +1,6 @@
 """
 Windows power actions.
-Each function calls the appropriate system command and does not return.
+Each function runs the system command and raises CalledProcessError on a non-zero exit code.
 """
 
 import subprocess

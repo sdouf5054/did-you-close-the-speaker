@@ -4,7 +4,12 @@ Uses the `tapo` library for local API communication.
 """
 
 import asyncio
+import logging
+from contextlib import asynccontextmanager
+
 from tapo import ApiClient
+
+logger = logging.getLogger("dycts")
 
 
 class TapoController:
@@ -14,6 +19,15 @@ class TapoController:
         self.password = password
         self.timeout = timeout
 
+    @asynccontextmanager
+    async def _timeout(self):
+        """Raises TimeoutError with a message; the one from asyncio.timeout is empty."""
+        try:
+            async with asyncio.timeout(self.timeout):
+                yield
+        except TimeoutError:
+            raise TimeoutError(f"No response from plug within {self.timeout}s") from None
+
     async def _connect(self):
         """Connect to the Tapo device and return the device handle."""
         client = ApiClient(self.email, self.password)
@@ -22,20 +36,20 @@ class TapoController:
 
     async def turn_off(self) -> None:
         """Turn off the plug with timeout."""
-        async with asyncio.timeout(self.timeout):
+        async with self._timeout():
             device = await self._connect()
             await device.off()
 
     async def turn_on(self) -> None:
         """Turn on the plug with timeout."""
-        async with asyncio.timeout(self.timeout):
+        async with self._timeout():
             device = await self._connect()
             await device.on()
 
     async def get_status(self) -> dict | None:
         """Get device info. Returns dict with status or None on failure."""
         try:
-            async with asyncio.timeout(self.timeout):
+            async with self._timeout():
                 device = await self._connect()
                 info = await device.get_device_info()
                 return {
@@ -43,5 +57,6 @@ class TapoController:
                     "friendly_name": getattr(info, "nickname", "P115"),
                     "signal_level": getattr(info, "signal_level", None),
                 }
-        except Exception:
+        except Exception as e:
+            logger.error(f"Failed to get plug status: {e}")
             return None

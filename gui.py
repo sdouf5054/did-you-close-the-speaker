@@ -421,7 +421,7 @@ class SettingsWindow(QMainWindow):
         layout.addWidget(self.chk_startup_speaker)
 
         # --- Watchdog ---
-        self.chk_watchdog = QCheckBox("Turn off speaker before PC shutdown/restart")
+        self.chk_watchdog = QCheckBox("Block PC shutdown/restart while speaker is ON")
         self.chk_watchdog.setChecked(self.settings["watchdog_enabled"])
         self.chk_watchdog.stateChanged.connect(self._on_watchdog_changed)
         layout.addWidget(self.chk_watchdog)
@@ -562,6 +562,9 @@ IDLE_VALUES  = [1, 3, 5, 10, 15, 20, 25, 30, 45, 60]
 # ---------------------------------------------------------------------------
 WATCHDOG_TIMEOUT = 4  # seconds — allow headroom for Tapo auth + network variance
 
+STARTUP_RETRY_MS = 15_000
+STARTUP_RETRIES = 8  # about 2-3 min; in the logs one plug recovered after 21 s, another was still down at 31 s
+
 
 class _WatchdogThread(threading.Thread):
     """
@@ -612,6 +615,7 @@ class MainWindow(QMainWindow):
         self._audio_stop_time: float | None = None  # monotonic time when audio stopped
         self._watchdog_thread: _WatchdogThread | None = None  # background watchdog
         self._safe_power_in_progress = False  # True when Safe buttons initiated shutdown
+        self._startup_retries_left = STARTUP_RETRIES
 
         self._setup_ui()
         self._setup_tray()
@@ -1014,6 +1018,7 @@ class MainWindow(QMainWindow):
 
                 # ── Entering sleep ──
                 elif msg.wParam == PBT_APMSUSPEND:
+                    self._startup_retries_left = 0
                     if self.settings.get("watchdog_enabled", False):
                         logger.info("PBT_APMSUSPEND — watchdog turning off speaker.")
                         self._start_watchdog_thread()
@@ -1112,8 +1117,25 @@ class MainWindow(QMainWindow):
         self._run_async(
             self.controller.turn_on,
             on_done=lambda _: self._on_toggle_done(True),
-            on_error=self._on_toggle_error,
+            on_error=self._on_startup_error,
         )
+
+    def _on_startup_error(self, err_msg):
+        self._on_toggle_error(err_msg)
+        if self._startup_retries_left > 0:
+            QTimer.singleShot(STARTUP_RETRY_MS, self._retry_startup_speaker_on)
+        else:
+            self.tray_icon.showMessage(
+                "Did You Close the Speaker?",
+                "Could not turn the speaker on. Check the plug and network.",
+                QSystemTrayIcon.Warning,
+            )
+
+    def _retry_startup_speaker_on(self):
+        if self._startup_retries_left > 0:
+            self._startup_retries_left -= 1
+            logger.info(f"Startup retry: turning speaker ON ({self._startup_retries_left} retries left)")
+            self._startup_speaker_on()
 
     # ----- Async helpers -----
 
@@ -1182,6 +1204,7 @@ class MainWindow(QMainWindow):
     def toggle_speaker(self):
         if self._busy:
             return
+        self._startup_retries_left = 0
         self._set_busy(True)
 
         if self.plug_state == PlugState.ON:
@@ -1203,6 +1226,8 @@ class MainWindow(QMainWindow):
 
     def _on_toggle_done(self, turned_on: bool):
         self.plug_state = PlugState.ON if turned_on else PlugState.OFF
+        if turned_on:
+            self._safe_power_in_progress = False  # still set if a shutdown was cancelled before Windows queried this app
         state_text = "ON" if turned_on else "OFF"
         state_color = "#27ae60" if turned_on else "#7f8c8d"
         self.status_label.setText(f"● Speaker: {state_text}")
@@ -1233,6 +1258,7 @@ class MainWindow(QMainWindow):
         if reply != QMessageBox.Yes:
             return
 
+        self._startup_retries_left = 0
         self._set_busy(True)
         self.status_label.setText(f"● Turning off speaker for {label.lower()}...")
         self.status_label.setStyleSheet("color: #f39c12;")
@@ -1251,7 +1277,7 @@ class MainWindow(QMainWindow):
 
         self._run_async(
             self._do_safe_power,
-            on_done=lambda _: None,
+            on_done=lambda _: self._on_toggle_done(False),
             on_error=lambda err: self._on_power_error(err, action),
             action=action,
         )

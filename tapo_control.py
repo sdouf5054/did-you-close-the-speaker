@@ -26,7 +26,7 @@ class TapoController:
             async with asyncio.timeout(self.timeout):
                 yield
         except TimeoutError:
-            raise TimeoutError(f"No response from plug within {self.timeout}s") from None
+            raise TimeoutError(f"No response from plug within {self.timeout:.1f}s") from None
 
     async def _connect(self):
         """Connect to the Tapo device and return the device handle."""

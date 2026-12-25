@@ -18,7 +18,7 @@ from PyQt5.QtWidgets import (
     QPushButton, QLabel, QSystemTrayIcon, QMenu, QAction, QMessageBox,
     QCheckBox, QFrame, QComboBox,
 )
-from PyQt5.QtCore import Qt, QThread, pyqtSignal, QTimer
+from PyQt5.QtCore import Qt, QThread, pyqtSignal, QTimer, QEvent
 from PyQt5.QtGui import QIcon, QColor, QPixmap, QPainter
 
 import platform
@@ -399,7 +399,7 @@ class SettingsWindow(QMainWindow):
         layout.addWidget(self.chk_startup_speaker)
 
         # --- Watchdog ---
-        self.chk_watchdog = QCheckBox("Block PC shutdown/restart while speaker is ON")
+        self.chk_watchdog = QCheckBox("Turn off speaker before PC shutdown/restart")
         self.chk_watchdog.setChecked(self.settings["watchdog_enabled"])
         self.chk_watchdog.stateChanged.connect(self._on_watchdog_changed)
         layout.addWidget(self.chk_watchdog)
@@ -539,7 +539,8 @@ IDLE_VALUES  = [1, 3, 5, 10, 15, 20, 25, 30, 45, 60]
 # Watchdog shutdown helper — runs turn-off in a background thread
 # ---------------------------------------------------------------------------
 WATCHDOG_TIMEOUT = 4  # seconds — allow headroom for Tapo auth + network variance
-SHUTDOWN_CHECK_TIMEOUT = 2  # seconds; Windows treats a window as hung after 5 s, and the plug answered in 0.05-0.26 s
+SHUTDOWN_PLUG_TIMEOUT = 2  # seconds for check + turn-off; in the logs a turn-off took 0.52 s at most
+SHUTDOWN_MAX_DELAY = 1.9  # seconds; with the timeout above and 1 s for a request in flight, stays under Windows' 5 s hang limit
 
 STARTUP_RETRY_MS = 15_000
 STARTUP_RETRIES = 8  # about 2-3 min; in the logs one plug recovered after 21 s, another was still down at 31 s
@@ -595,6 +596,9 @@ class MainWindow(QMainWindow):
         self._safe_power_in_progress = False  # True when Safe buttons initiated shutdown
         self._startup_retries_left = STARTUP_RETRIES
         self._last_seen_on = False  # last state the plug confirmed; kept when plug_state becomes ERROR
+        self._unreachable_warned = False  # an unreachable plug blocks shutdown only once
+        self._turned_off_for_shutdown = False
+        self._shutdown_delay = min(config.get("delay_after_power_off_sec", 2), SHUTDOWN_MAX_DELAY)
 
         self._setup_ui()
         self._setup_tray()
@@ -604,7 +608,7 @@ class MainWindow(QMainWindow):
         # Clear any leftover shutdown block from a previous session
         if IS_WINDOWS:
             try:
-                hwnd = int(self.winId())
+                hwnd = int(self.winId())  # creates the native window; without one a hidden start receives no shutdown messages
                 ctypes.windll.user32.ShutdownBlockReasonDestroy(hwnd)
             except Exception:
                 pass
@@ -845,7 +849,7 @@ class MainWindow(QMainWindow):
 
     def _on_idle_off_done(self):
         self.plug_state = PlugState.OFF
-        self._last_seen_on = False
+        self._mark_seen(False)
         self.status_label.setText("● Speaker: OFF (idle)")
         self.status_label.setStyleSheet("color: #7f8c8d;")
         self.toggle_btn.setText("Turn Speaker ON")
@@ -973,15 +977,42 @@ class MainWindow(QMainWindow):
         self._watchdog_thread.start()
         logger.info("Watchdog background thread started.")
 
-    def _refresh_status_blocking(self):
-        """Blocks the UI thread for up to SHUTDOWN_CHECK_TIMEOUT; plug_state is ERROR if the plug does not answer."""
+    def _mark_seen(self, is_on: bool):
+        self._last_seen_on = is_on
+        self._unreachable_warned = False
+
+    def _turn_off_for_shutdown(self):
+        """
+        Blocks the UI thread for up to SHUTDOWN_PLUG_TIMEOUT + SHUTDOWN_MAX_DELAY, plus 1 s if a request is in flight.
+        Afterwards plug_state is OFF, ON (turn-off failed) or ERROR (no answer).
+        """
+        self._startup_retries_left = 0
+        self._idle_turned_off = False
+        for worker in list(self._workers):  # a turn-on still in flight could land after the turn-off
+            worker.wait(1000)
+        QApplication.sendPostedEvents(None, QEvent.MetaCall)  # delivers worker results now, not after the turn-off
+
+        deadline = time.monotonic() + SHUTDOWN_PLUG_TIMEOUT
         quick = TapoController(
             ip=self.controller.ip,
             email=self.controller.email,
             password=self.controller.password,
-            timeout=SHUTDOWN_CHECK_TIMEOUT,
+            timeout=SHUTDOWN_PLUG_TIMEOUT,
         )
         self._on_status_result(asyncio.run(quick.get_status()))
+        if self.plug_state != PlugState.ON:
+            return
+
+        quick.timeout = deadline - time.monotonic()
+        try:
+            asyncio.run(quick.turn_off())
+        except Exception as e:
+            logger.error(f"Turn-off before shutdown failed: {e}")
+            return
+        logger.info("Speaker turned OFF before shutdown.")
+        self._on_toggle_done(False)
+        self._turned_off_for_shutdown = True
+        time.sleep(self._shutdown_delay)
 
     def nativeEvent(self, event_type, message):
         if IS_WINDOWS and event_type == b"windows_generic_MSG":
@@ -1008,6 +1039,7 @@ class MainWindow(QMainWindow):
                         if self._watchdog_thread is not None:
                             self._watchdog_thread.done.wait(timeout=WATCHDOG_TIMEOUT + 0.5)
                             if self._watchdog_thread.success:
+                                self._mark_seen(False)
                                 logger.info("Speaker OFF before sleep.")
                             else:
                                 logger.warning("Speaker OFF before sleep may have failed.")
@@ -1022,13 +1054,13 @@ class MainWindow(QMainWindow):
                         )
                         return True, 1
 
-                    self._refresh_status_blocking()
-                    if self.plug_state == PlugState.ON or self._last_seen_on:
+                    self._turn_off_for_shutdown()
+                    if self.plug_state == PlugState.ON or (self._last_seen_on and not self._unreachable_warned):
                         if self.plug_state == PlugState.ON:
-                            reason = "Speaker is still ON!"
+                            reason = "Could not turn the speaker off. It is still ON!"
                         else:
                             reason = "The plug is not responding, and the speaker was ON."
-                            self._last_seen_on = False  # an unreachable plug blocks only once
+                            self._unreachable_warned = True
                         logger.info(
                             f"WM_QUERYENDSESSION — plug state is {self.plug_state.value}, "
                             "REJECTING shutdown and bringing window to front."
@@ -1065,10 +1097,12 @@ class MainWindow(QMainWindow):
                         except Exception:
                             pass
                         # Last resort watchdog if not already handled
-                        if not self._safe_power_in_progress:
+                        if self._last_seen_on and not self._safe_power_in_progress:
                             self._start_watchdog_thread()
                             if self._watchdog_thread is not None:
                                 self._watchdog_thread.done.wait(timeout=WATCHDOG_TIMEOUT + 0.5)
+                                if self._watchdog_thread.success:
+                                    time.sleep(self._shutdown_delay)
                 else:
                     logger.info("WM_ENDSESSION (wParam=0) — shutdown cancelled.")
                     self._safe_power_in_progress = False
@@ -1077,6 +1111,11 @@ class MainWindow(QMainWindow):
                         ctypes.windll.user32.ShutdownBlockReasonDestroy(hwnd)
                     except Exception:
                         pass
+                    if self._turned_off_for_shutdown:
+                        self._turned_off_for_shutdown = False
+                        if self.plug_state == PlugState.OFF:
+                            logger.info("Turning the speaker back ON after the cancelled shutdown.")
+                            self.toggle_speaker()
                 return True, 0
 
         return super().nativeEvent(event_type, message)
@@ -1097,12 +1136,6 @@ class MainWindow(QMainWindow):
         self._on_toggle_error(err_msg)
         if self._startup_retries_left > 0:
             QTimer.singleShot(STARTUP_RETRY_MS, self._retry_startup_speaker_on)
-        else:
-            self.tray_icon.showMessage(
-                "Did You Close the Speaker?",
-                "Could not turn the speaker on. Check the plug and network.",
-                QSystemTrayIcon.Warning,
-            )
 
     def _retry_startup_speaker_on(self):
         if self._startup_retries_left > 0:
@@ -1154,7 +1187,7 @@ class MainWindow(QMainWindow):
         self._set_busy(False)
         if info and info.get("device_on") is not None:
             is_on = info["device_on"]
-            self._last_seen_on = is_on
+            self._mark_seen(is_on)
             self.plug_state = PlugState.ON if is_on else PlugState.OFF
             state_text = "ON" if is_on else "OFF"
             state_color = "#27ae60" if is_on else "#7f8c8d"
@@ -1200,7 +1233,7 @@ class MainWindow(QMainWindow):
 
     def _on_toggle_done(self, turned_on: bool):
         self.plug_state = PlugState.ON if turned_on else PlugState.OFF
-        self._last_seen_on = turned_on
+        self._mark_seen(turned_on)
         if turned_on:
             self._safe_power_in_progress = False  # still set if a shutdown was cancelled before Windows queried this app
         state_text = "ON" if turned_on else "OFF"

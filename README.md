@@ -66,14 +66,24 @@ Shutdown  Sleep  Restart
 ```
 ☐ Run at startup
 ☐ Run at startup & Speaker ON
-☐ Block PC shutdown/restart while speaker is ON
+☐ Turn off speaker before PC shutdown/restart
 ☐ Turn off speaker when idle: [15min ▼]
 ☐ Auto turn on speaker when active
 ☐ Keep speaker on while audio is playing
         [Close]
 ```
 
-The block option checks the plug when Windows shuts down or restarts. If the speaker is ON, it stops the shutdown and brings the window up so you can use the Safe buttons. If the plug does not answer within 2 seconds, it stops the shutdown once if the speaker was last seen ON, and otherwise lets it through. The app must be running, so turn on "Run at startup" as well. If you choose "Shut down anyway", or the PC goes to sleep, it tries to turn the speaker off first.
+**Turn off speaker before PC shutdown/restart** works with the normal Windows shutdown, so the Safe buttons are optional. The app must be running, so turn on "Run at startup" as well.
+
+| Plug | What happens at shutdown |
+|------|--------------------------|
+| ON | Turns the speaker off, waits up to 2 seconds, then shuts down |
+| ON, but turning off fails | Stops the shutdown and brings the window up |
+| OFF | Shuts down right away |
+| No answer, speaker was last seen ON | Stops the shutdown once |
+| No answer otherwise, e.g. away from home | Shuts down |
+
+If another app cancels the shutdown, the speaker is turned back on. It also turns the speaker off before sleep. Forced shutdowns (`shutdown /f`, holding the power button) and power cuts cannot be caught.
 
 **System Tray Menu**:
 ```

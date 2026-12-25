@@ -1,5 +1,4 @@
 import subprocess
-import sys
 
 
 def shutdown_windows() -> None:

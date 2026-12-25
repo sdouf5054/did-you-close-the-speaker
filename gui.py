@@ -19,7 +19,7 @@ from PyQt5.QtWidgets import (
     QCheckBox, QFrame, QComboBox,
 )
 from PyQt5.QtCore import Qt, QThread, pyqtSignal, QTimer, QEvent
-from PyQt5.QtGui import QIcon, QColor, QPixmap, QPainter
+from PyQt5.QtGui import QIcon
 
 import platform
 IS_WINDOWS = platform.system() == "Windows"
@@ -326,18 +326,6 @@ QMessageBox QPushButton:pressed {
     background-color: #0a2b50;
 }
 """
-
-
-def make_circle_icon(color: str, size: int = 64) -> QIcon:
-    pixmap = QPixmap(size, size)
-    pixmap.fill(Qt.transparent)
-    painter = QPainter(pixmap)
-    painter.setRenderHint(QPainter.Antialiasing)
-    painter.setBrush(QColor(color))
-    painter.setPen(Qt.NoPen)
-    painter.drawEllipse(4, 4, size - 8, size - 8)
-    painter.end()
-    return QIcon(pixmap)
 
 
 def _make_separator() -> QFrame:
@@ -807,7 +795,6 @@ class MainWindow(QMainWindow):
         self.status_label.setStyleSheet("color: #7f8c8d;")
         self.toggle_btn.setText("Turn Speaker ON")
         self.tray_toggle_action.setText("Speaker ON")
-        self._update_tray_icon()
         self._set_busy(False)
 
     def _on_idle_off_error(self, err_msg):
@@ -823,8 +810,6 @@ class MainWindow(QMainWindow):
             self.tray_icon.setIcon(QIcon(str(TRAY_ICON_PATH)))
         elif ICON_PATH.exists():
             self.tray_icon.setIcon(QIcon(str(ICON_PATH)))
-        else:
-            self._update_tray_icon()
 
         tray_menu = QMenu()
 
@@ -852,20 +837,6 @@ class MainWindow(QMainWindow):
         self.tray_icon.activated.connect(self._tray_activated)
         self.tray_icon.setToolTip("Did You Close the Speaker?")
         self.tray_icon.show()
-
-    def _update_tray_icon(self):
-        if TRAY_ICON_PATH.exists():
-            self.tray_icon.setIcon(QIcon(str(TRAY_ICON_PATH)))
-        elif ICON_PATH.exists():
-            self.tray_icon.setIcon(QIcon(str(ICON_PATH)))
-        else:
-            color_map = {
-                PlugState.ON: "#27ae60",
-                PlugState.OFF: "#7f8c8d",
-                PlugState.UNKNOWN: "#f39c12",
-                PlugState.ERROR: "#c0392b",
-            }
-            self.tray_icon.setIcon(make_circle_icon(color_map[self.plug_state]))
 
     def _tray_activated(self, reason):
         if reason == QSystemTrayIcon.DoubleClick:
@@ -1142,14 +1113,12 @@ class MainWindow(QMainWindow):
             self.tray_toggle_action.setText("Speaker OFF" if is_on else "Speaker ON")
         else:
             self._on_status_error("No response from device")
-        self._update_tray_icon()
 
     def _on_status_error(self, err_msg):
         self._set_busy(False)
         self.plug_state = PlugState.ERROR
         self.status_label.setText("● Error: could not reach plug")
         self.status_label.setStyleSheet("color: #c0392b;")
-        self._update_tray_icon()
 
     # ----- Toggle speaker -----
 
@@ -1187,14 +1156,12 @@ class MainWindow(QMainWindow):
         self.status_label.setStyleSheet(f"color: {state_color};")
         self.toggle_btn.setText("Turn Speaker OFF" if turned_on else "Turn Speaker ON")
         self.tray_toggle_action.setText("Speaker OFF" if turned_on else "Speaker ON")
-        self._update_tray_icon()
         self._set_busy(False)
 
     def _on_toggle_error(self, err_msg):
         self.plug_state = PlugState.ERROR
         self.status_label.setText("● Toggle failed")
         self.status_label.setStyleSheet("color: #c0392b;")
-        self._update_tray_icon()
         self._set_busy(False)
 
     # ----- Safe power actions -----
@@ -1262,7 +1229,6 @@ class MainWindow(QMainWindow):
         self.plug_state = PlugState.ERROR
         self.status_label.setText("● Power action failed")
         self.status_label.setStyleSheet("color: #c0392b;")
-        self._update_tray_icon()
         QMessageBox.warning(self, "Safe Power Action Failed", f"{err_msg}\n\nYour PC was NOT {action}.")
 
 

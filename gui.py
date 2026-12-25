@@ -48,8 +48,7 @@ from power import shutdown_windows, sleep_windows, restart_windows
 # Audio output detection (pycaw / WASAPI peak meter)
 # ---------------------------------------------------------------------------
 try:
-    from pycaw.pycaw import AudioUtilities, IAudioMeterInformation, IMMDevice
-    from ctypes import cast, POINTER
+    from pycaw.pycaw import AudioUtilities, IAudioMeterInformation
     from comtypes import CLSCTX_ALL
     PYCAW_AVAILABLE = True
 except ImportError:
@@ -58,23 +57,6 @@ except ImportError:
 # Threshold for considering audio as "playing".
 # Values below this are treated as silence (e.g. noise floor, idle loopback).
 _AUDIO_PEAK_THRESHOLD = 0.001
-
-# Cache the meter interface — GetSpeakers() + Activate() is expensive to repeat every second.
-_audio_meter_cache: object | None = None
-
-
-def _get_audio_meter():
-    """Get or create cached IAudioMeterInformation interface."""
-    global _audio_meter_cache
-    if _audio_meter_cache is None and PYCAW_AVAILABLE:
-        try:
-            speakers = AudioUtilities.GetSpeakers()
-            imm_device = speakers._dev.QueryInterface(IMMDevice)
-            interface = imm_device.Activate(IAudioMeterInformation._iid_, CLSCTX_ALL, None)
-            _audio_meter_cache = cast(interface, POINTER(IAudioMeterInformation))
-        except Exception:
-            _audio_meter_cache = None
-    return _audio_meter_cache
 
 
 def is_audio_playing() -> bool:
@@ -86,15 +68,11 @@ def is_audio_playing() -> bool:
     if not PYCAW_AVAILABLE:
         return False
     try:
-        meter = _get_audio_meter()
-        if meter is None:
-            return False
-        peak = meter.GetPeakValue()
-        return peak > _AUDIO_PEAK_THRESHOLD
+        device = AudioUtilities.GetDeviceEnumerator().GetDefaultAudioEndpoint(0, 1)  # eRender, eMultimedia
+        interface = device.Activate(IAudioMeterInformation._iid_, CLSCTX_ALL, None)
+        meter = interface.QueryInterface(IAudioMeterInformation)  # ctypes.cast adds no COM reference, so it releases twice
+        return meter.GetPeakValue() > _AUDIO_PEAK_THRESHOLD
     except Exception:
-        # Meter may become invalid after audio device change — reset cache
-        global _audio_meter_cache
-        _audio_meter_cache = None
         return False
 
 
@@ -776,7 +754,7 @@ class MainWindow(QMainWindow):
         lii = LASTINPUTINFO()
         lii.cbSize = ctypes.sizeof(LASTINPUTINFO)
         if ctypes.windll.user32.GetLastInputInfo(ctypes.byref(lii)):
-            millis = ctypes.windll.kernel32.GetTickCount() - lii.dwTime
+            millis = ctypes.c_int32(ctypes.windll.kernel32.GetTickCount() - lii.dwTime).value  # tick counts wrap at 32 bits
             return millis / 1000.0
         return 0.0
 

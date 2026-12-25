@@ -87,6 +87,8 @@ async def safe_power_action(controller: TapoController, action: str, delay: floa
 
 
 def main():
+    if sys.stdout is not None:  # None under pythonw
+        sys.stdout.reconfigure(errors="replace")  # redirected output uses the ANSI code page (cp949), which has no emoji
     parser = argparse.ArgumentParser(
         prog="dycts",
         description="Did You Close the Speaker? — Safe power management for active monitors.",

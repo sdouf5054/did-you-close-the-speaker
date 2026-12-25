@@ -28,7 +28,7 @@ logger = logging.getLogger("dycts")
 
 
 async def speaker_off(controller: TapoController) -> bool:
-    """Turn off the speaker plug. Returns True on success."""
+    """Returns True on success."""
     try:
         await controller.turn_off()
         logger.info("Speaker plug turned OFF successfully.")
@@ -39,7 +39,7 @@ async def speaker_off(controller: TapoController) -> bool:
 
 
 async def speaker_on(controller: TapoController) -> bool:
-    """Turn on the speaker plug. Returns True on success."""
+    """Returns True on success."""
     try:
         await controller.turn_on()
         logger.info("Speaker plug turned ON successfully.")
@@ -50,15 +50,7 @@ async def speaker_on(controller: TapoController) -> bool:
 
 
 async def safe_power_action(controller: TapoController, action: str, delay: float, force: bool = False) -> None:
-    """
-    Turn off speaker, wait, then perform power action.
-    
-    Args:
-        controller: TapoController instance
-        action: One of 'shutdown', 'sleep', 'restart'
-        delay: Seconds to wait after turning off plug
-        force: If True, proceed with power action even if plug control fails
-    """
+    """delay is in seconds. Exits with status 1 if the speaker cannot be turned off and force is False."""
     success = await speaker_off(controller)
 
     if not success and not force:
@@ -95,19 +87,15 @@ def main():
     )
     subparsers = parser.add_subparsers(dest="command", help="Available commands")
 
-    # shutdown
     p_shutdown = subparsers.add_parser("shutdown", help="Turn off speaker, then shutdown PC")
     p_shutdown.add_argument("--force", action="store_true", help="Proceed even if plug OFF fails")
 
-    # sleep
     p_sleep = subparsers.add_parser("sleep", help="Turn off speaker, then sleep PC")
     p_sleep.add_argument("--force", action="store_true", help="Proceed even if plug OFF fails")
 
-    # restart
     p_restart = subparsers.add_parser("restart", help="Turn off speaker, then restart PC")
     p_restart.add_argument("--force", action="store_true", help="Proceed even if plug OFF fails")
 
-    # speaker control
     subparsers.add_parser("off", help="Turn off speaker plug only")
     subparsers.add_parser("on", help="Turn on speaker plug only")
     subparsers.add_parser("status", help="Check speaker plug status")

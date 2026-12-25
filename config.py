@@ -1,8 +1,3 @@
-"""
-Configuration loader.
-Reads config.json from the project root directory.
-"""
-
 import json
 import sys
 from pathlib import Path
@@ -18,7 +13,7 @@ DEFAULTS = {
 
 
 def load_config() -> dict:
-    """Load and validate config.json."""
+    """Exits the process if config.json is missing or lacks a required key."""
     if not CONFIG_PATH.exists():
         print(f"❌ Config file not found: {CONFIG_PATH}")
         print("   Copy config.example.json to config.json and fill in your details.")

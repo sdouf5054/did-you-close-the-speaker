@@ -33,7 +33,6 @@ if IS_WINDOWS:
     PBT_APMRESUMESUSPEND = 0x0007
     PBT_APMSUSPEND = 0x0004
 
-    # For idle detection via GetLastInputInfo
     class LASTINPUTINFO(ctypes.Structure):
         _fields_ = [
             ("cbSize", ctypes.c_uint),
@@ -54,17 +53,11 @@ try:
 except ImportError:
     PYCAW_AVAILABLE = False
 
-# Threshold for considering audio as "playing".
-# Values below this are treated as silence (e.g. noise floor, idle loopback).
-_AUDIO_PEAK_THRESHOLD = 0.001
+_AUDIO_PEAK_THRESHOLD = 0.001  # peak level from 0 to 1; anything lower counts as silence
 
 
 def is_audio_playing() -> bool:
-    """
-    Check if audio is actually being output by reading the system peak meter.
-    Returns True if the peak level exceeds the silence threshold.
-    Returns False if pycaw is not available, on error, or silence.
-    """
+    """Also returns False when pycaw is missing or the meter cannot be read."""
     if not PYCAW_AVAILABLE:
         return False
     try:
@@ -139,7 +132,6 @@ def save_settings(settings: dict):
 # Windows startup shortcut management
 # ---------------------------------------------------------------------------
 def create_startup_shortcut(speaker_on: bool = False):
-    """Create a Windows startup .lnk."""
     if not IS_WINDOWS:
         return
 
@@ -147,11 +139,10 @@ def create_startup_shortcut(speaker_on: bool = False):
         target_path = sys.executable
         arguments = "--startup"
     else:
-        # Use pythonw.exe to avoid console window
         python_dir = Path(sys.executable).parent
-        pythonw = python_dir / "pythonw.exe"
+        pythonw = python_dir / "pythonw.exe"  # runs without a console window
         if not pythonw.exists():
-            pythonw = Path(sys.executable)  # fallback
+            pythonw = Path(sys.executable)
         target_path = str(pythonw)
         arguments = f'"{APP_DIR / "gui.py"}" --startup'
 
@@ -363,8 +354,6 @@ def _make_separator() -> QFrame:
 
 
 class SettingsWindow(QMainWindow):
-    """Separate settings window opened from the main window."""
-
     def __init__(self, parent: "MainWindow", settings: dict, idle_timer: QTimer):
         super().__init__(parent)
         self._parent = parent
@@ -387,7 +376,6 @@ class SettingsWindow(QMainWindow):
         layout.setContentsMargins(20, 16, 20, 16)
         layout.setSpacing(10)
 
-        # --- Startup ---
         self.chk_startup = QCheckBox("Run at startup")
         self.chk_startup.setChecked(self.settings["start_with_windows"])
         self.chk_startup.stateChanged.connect(self._on_startup_changed)
@@ -399,7 +387,6 @@ class SettingsWindow(QMainWindow):
         self.chk_startup_speaker.stateChanged.connect(self._on_startup_speaker_changed)
         layout.addWidget(self.chk_startup_speaker)
 
-        # --- Watchdog ---
         self.chk_watchdog = QCheckBox("Turn off speaker before PC shutdown/restart")
         self.chk_watchdog.setChecked(self.settings["watchdog_enabled"])
         self.chk_watchdog.stateChanged.connect(self._on_watchdog_changed)
@@ -407,7 +394,6 @@ class SettingsWindow(QMainWindow):
 
         layout.addWidget(_make_separator())
 
-        # --- Idle timer row ---
         idle_row = QHBoxLayout()
         idle_row.setSpacing(6)
 
@@ -435,7 +421,6 @@ class SettingsWindow(QMainWindow):
         self.chk_idle_auto_on.stateChanged.connect(self._on_idle_auto_on_changed)
         layout.addWidget(self.chk_idle_auto_on)
 
-        # --- Audio-aware idle ---
         self.chk_audio_aware = QCheckBox("Keep speaker on while audio is playing")
         self.chk_audio_aware.setChecked(self.settings["idle_audio_aware"])
         self.chk_audio_aware.setEnabled(self.settings["idle_timer_enabled"])
@@ -447,7 +432,6 @@ class SettingsWindow(QMainWindow):
 
         layout.addStretch()
 
-        # --- Close button ---
         btn_row = QHBoxLayout()
         btn_row.addStretch()
         close_btn = QPushButton("Close")
@@ -488,7 +472,6 @@ class SettingsWindow(QMainWindow):
         self.settings["idle_timer_enabled"] = enabled
         self.combo_idle.setEnabled(enabled)
         self.chk_idle_auto_on.setEnabled(enabled)
-        # Audio-aware checkbox: enabled only when idle timer is on AND pycaw is available
         self.chk_audio_aware.setEnabled(enabled and PYCAW_AVAILABLE)
         if enabled:
             self._idle_timer.start(1_000)
@@ -522,7 +505,7 @@ class SettingsWindow(QMainWindow):
 
 
 # ---------------------------------------------------------------------------
-# Settings window
+# Idle timer options
 # ---------------------------------------------------------------------------
 COMBO_STYLE = (
     "QComboBox { background-color: #2a2a4a; color: #cccccc; border: 1px solid #555577; "
@@ -539,7 +522,7 @@ IDLE_VALUES  = [1, 3, 5, 10, 15, 20, 25, 30, 45, 60]
 # ---------------------------------------------------------------------------
 # Watchdog shutdown helper — runs turn-off in a background thread
 # ---------------------------------------------------------------------------
-WATCHDOG_TIMEOUT = 4  # seconds — allow headroom for Tapo auth + network variance
+WATCHDOG_TIMEOUT = 4  # seconds; leaves headroom for Tapo auth and network variance
 SHUTDOWN_PLUG_TIMEOUT = 2  # seconds for check + turn-off; in the logs a turn-off took 0.52 s at most
 SHUTDOWN_MAX_DELAY = 1.9  # seconds; with the timeout above and 1 s for a request in flight, stays under Windows' 5 s hang limit
 
@@ -548,11 +531,7 @@ STARTUP_RETRIES = 8  # about 2-3 min; in the logs one plug recovered after 21 s,
 
 
 class _WatchdogThread(threading.Thread):
-    """
-    Fires turn-off in a daemon thread so that nativeEvent can return
-    immediately to the OS.  Use the built-in Event to let WM_ENDSESSION
-    know whether the work finished.
-    """
+    """done is set when the attempt ends; success is True only if the plug confirmed turning off."""
 
     def __init__(self, controller: TapoController):
         super().__init__(daemon=True)
@@ -590,10 +569,10 @@ class MainWindow(QMainWindow):
         self.plug_state = PlugState.UNKNOWN
         self._workers: list[AsyncWorker] = []
         self._busy = False
-        self._idle_turned_off = False  # tracks if idle timer turned off the speaker
-        self._audio_was_playing = False  # previous tick's audio state
+        self._idle_turned_off = False
+        self._audio_was_playing = False
         self._audio_stop_time: float | None = None  # monotonic time when audio stopped
-        self._watchdog_thread: _WatchdogThread | None = None  # background watchdog
+        self._watchdog_thread: _WatchdogThread | None = None
         self._safe_power_in_progress = False  # True when Safe buttons initiated shutdown
         self._startup_retries_left = STARTUP_RETRIES
         self._last_seen_on = False  # last state the plug confirmed; kept when plug_state becomes ERROR
@@ -606,7 +585,6 @@ class MainWindow(QMainWindow):
         self._setup_idle_timer()
         self._setup_show_event_listener()
 
-        # Clear any leftover shutdown block from a previous session
         if IS_WINDOWS:
             try:
                 hwnd = int(self.winId())  # creates the native window; without one a hidden start receives no shutdown messages
@@ -614,7 +592,6 @@ class MainWindow(QMainWindow):
             except Exception:
                 pass
 
-        # Startup behavior
         if speaker_on_at_startup:
             logger.info("Startup flag: turning speaker ON")
             QTimer.singleShot(500, self._startup_speaker_on)
@@ -642,13 +619,11 @@ class MainWindow(QMainWindow):
         layout.setContentsMargins(20, 16, 20, 16)
         layout.setSpacing(10)
 
-        # --- Title ---
         title = QLabel("🔊 Did You Close the Speaker?")
         title.setObjectName("title")
         title.setAlignment(Qt.AlignCenter)
         layout.addWidget(title)
 
-        # --- Status row ---
         status_row = QHBoxLayout()
         self.status_label = QLabel("● Status: checking...")
         status_row.addWidget(self.status_label)
@@ -659,7 +634,6 @@ class MainWindow(QMainWindow):
         status_row.addWidget(self.refresh_btn)
         layout.addLayout(status_row)
 
-        # --- Speaker toggle ---
         self.toggle_btn = QPushButton("Speaker ON / OFF")
         self.toggle_btn.setObjectName("toggleBtn")
         self.toggle_btn.clicked.connect(self.toggle_speaker)
@@ -667,7 +641,6 @@ class MainWindow(QMainWindow):
 
         layout.addWidget(_make_separator())
 
-        # --- Power actions ---
         power_label = QLabel("Safe Power Actions")
         power_label.setObjectName("sectionLabel")
         power_label.setAlignment(Qt.AlignCenter)
@@ -695,7 +668,6 @@ class MainWindow(QMainWindow):
 
         layout.addWidget(_make_separator())
 
-        # --- Settings button ---
         self._settings_window = None
         settings_btn = QPushButton("⚙️  Settings")
         settings_btn.setObjectName("settingsBtn")
@@ -717,10 +689,6 @@ class MainWindow(QMainWindow):
     # ----- Idle timer -----
 
     def _setup_idle_timer(self):
-        """
-        Poll GetLastInputInfo every second.
-        Only runs when idle timer is enabled — zero overhead when off.
-        """
         self._idle_check_timer = QTimer(self)
         self._idle_check_timer.timeout.connect(self._check_idle)
         if self.settings.get("idle_timer_enabled", False):
@@ -729,11 +697,7 @@ class MainWindow(QMainWindow):
     # ----- Single instance show-window listener -----
 
     def _setup_show_event_listener(self):
-        """
-        Create a Named Event and poll it every 500ms.
-        When a second instance signals it, show this window.
-        Polling cost: negligible (one WaitForSingleObject with 0 timeout).
-        """
+        """A second instance signals this event instead of opening its own window."""
         if not IS_WINDOWS:
             return
         self._show_event_handle = ctypes.windll.kernel32.CreateEventW(
@@ -744,18 +708,16 @@ class MainWindow(QMainWindow):
         self._show_event_timer.start(500)
 
     def _check_show_event(self):
-        """Check if another instance signaled us to show."""
         if not IS_WINDOWS or not self._show_event_handle:
             return
-        # WaitForSingleObject with 0 timeout = instant check, no blocking
         result = ctypes.windll.kernel32.WaitForSingleObject(self._show_event_handle, 0)
-        if result == 0:  # WAIT_OBJECT_0 = signaled
+        if result == 0:  # WAIT_OBJECT_0
             ctypes.windll.kernel32.ResetEvent(self._show_event_handle)
             logger.info("Show signal received from another instance.")
             self._show_window()
 
     def _get_idle_seconds(self) -> float:
-        """Return seconds since last keyboard/mouse input."""
+        """Time since the last keyboard or mouse input; 0.0 if unavailable."""
         if not IS_WINDOWS:
             return 0.0
         lii = LASTINPUTINFO()
@@ -766,7 +728,6 @@ class MainWindow(QMainWindow):
         return 0.0
 
     def _check_idle(self):
-        """Called every 1s by QTimer. Checks idle state and acts."""
         if not self.settings.get("idle_timer_enabled", False):
             return
 
@@ -774,21 +735,16 @@ class MainWindow(QMainWindow):
         audio_aware = self.settings.get("idle_audio_aware", False)
         audio_playing = audio_aware and is_audio_playing()
 
-        # Track audio state transitions
         if audio_aware:
             if audio_playing and not self._audio_was_playing:
-                # Audio just started — clear stop time
                 self._audio_stop_time = None
             elif not audio_playing and self._audio_was_playing:
-                # Audio just stopped — record the moment
                 self._audio_stop_time = time.monotonic()
                 logger.info("Audio stopped. Idle timer starts from now.")
             self._audio_was_playing = audio_playing
 
-        # Audio is playing — skip idle entirely
         if audio_playing:
             if self._idle_turned_off:
-                # Audio started playing after idle turn-off — auto-on if enabled
                 if self.settings.get("idle_auto_on", False):
                     if self.plug_state == PlugState.OFF and not self._busy:
                         logger.info("Audio playing after idle turn-off. Auto turning speaker ON.")
@@ -805,11 +761,9 @@ class MainWindow(QMainWindow):
                     self._idle_turned_off = False
             return
 
-        # Determine effective idle seconds
         input_idle_sec = self._get_idle_seconds()
 
         if audio_aware and self._audio_stop_time is not None:
-            # Use the shorter of: time since last input, time since audio stopped
             audio_idle_sec = time.monotonic() - self._audio_stop_time
             idle_sec = min(input_idle_sec, audio_idle_sec)
         else:
@@ -819,7 +773,6 @@ class MainWindow(QMainWindow):
             logger.info(f"Idle check: {idle_sec:.0f}s / {threshold_sec}s")
 
         if idle_sec >= threshold_sec:
-            # User is idle — turn off speaker if it's on
             if self.plug_state == PlugState.ON and not self._idle_turned_off and not self._busy:
                 logger.info(f"Idle for {idle_sec:.0f}s (threshold {threshold_sec}s). Turning off speaker.")
                 self._idle_turned_off = True
@@ -832,7 +785,6 @@ class MainWindow(QMainWindow):
                     on_error=lambda e: self._on_idle_off_error(e),
                 )
         else:
-            # User is active
             if self._idle_turned_off and self.settings.get("idle_auto_on", False):
                 if self.plug_state == PlugState.OFF and not self._busy:
                     logger.info("User returned from idle. Auto turning speaker ON.")
@@ -925,10 +877,6 @@ class MainWindow(QMainWindow):
         self.raise_()
 
     def _bring_to_front_for_safe_action(self):
-        """
-        Called after rejecting WM_QUERYENDSESSION.
-        Brings the window to front so user can use Safe power buttons.
-        """
         self.showNormal()
         self.raise_()
         self.activateWindow()
@@ -970,7 +918,6 @@ class MainWindow(QMainWindow):
     # ----- Native event handling (wake + shutdown watchdog) -----
 
     def _start_watchdog_thread(self):
-        """Launch a background thread to turn off the speaker."""
         if self._watchdog_thread is not None and self._watchdog_thread.is_alive():
             logger.info("Watchdog thread already running, skipping duplicate launch.")
             return
@@ -1048,7 +995,6 @@ class MainWindow(QMainWindow):
             # ── Shutdown/restart: phase 1 (QUERYENDSESSION) ──
             elif msg.message == WM_QUERYENDSESSION:
                 if self.settings.get("watchdog_enabled", False):
-                    # If WE initiated the shutdown via Safe buttons, let it through
                     if self._safe_power_in_progress:
                         logger.info(
                             "WM_QUERYENDSESSION — safe power in progress, allowing."
@@ -1084,7 +1030,6 @@ class MainWindow(QMainWindow):
                         )
                         return True, 1
 
-                # Watchdog not enabled → allow shutdown
                 return True, 1
 
             # ── Shutdown/restart: phase 2 (ENDSESSION) ──
@@ -1097,7 +1042,6 @@ class MainWindow(QMainWindow):
                             ctypes.windll.user32.ShutdownBlockReasonDestroy(hwnd)
                         except Exception:
                             pass
-                        # Last resort watchdog if not already handled
                         if self._last_seen_on and not self._safe_power_in_progress:
                             self._start_watchdog_thread()
                             if self._watchdog_thread is not None:
@@ -1272,11 +1216,9 @@ class MainWindow(QMainWindow):
         self.status_label.setText(f"● Turning off speaker for {label.lower()}...")
         self.status_label.setStyleSheet("color: #f39c12;")
 
-        # Mark safe power BEFORE async work starts — so WM_QUERYENDSESSION
-        # sees it on the main thread when shutdown command triggers it.
-        self._safe_power_in_progress = True
+        self._safe_power_in_progress = True  # WM_QUERYENDSESSION can arrive before the worker's result does
 
-        # Clear any leftover shutdown block reason from a previous rejection
+        # A block reason from an earlier rejected shutdown can still be set.
         if IS_WINDOWS:
             try:
                 hwnd = int(self.winId())
@@ -1315,7 +1257,7 @@ class MainWindow(QMainWindow):
         action_map[action]()
 
     def _on_power_error(self, err_msg: str, action: str):
-        self._safe_power_in_progress = False  # Reset so future shutdowns can be blocked again
+        self._safe_power_in_progress = False  # while this is set, shutdowns are not blocked
         self._set_busy(False)
         self.plug_state = PlugState.ERROR
         self.status_label.setText("● Power action failed")
@@ -1332,7 +1274,6 @@ EVENT_NAME = "Global\\DYCTS_ShowWindow"
 
 
 def _signal_existing_instance():
-    """Signal the existing instance to show its window via a Named Event."""
     if not IS_WINDOWS:
         return
     handle = ctypes.windll.kernel32.OpenEventW(0x0002, False, EVENT_NAME)  # EVENT_MODIFY_STATE
@@ -1342,7 +1283,7 @@ def _signal_existing_instance():
 
 
 def _acquire_mutex():
-    """Try to acquire a named mutex. Returns handle if success, None if already running."""
+    """Returns None if another instance is already running."""
     if not IS_WINDOWS:
         return True
     handle = ctypes.windll.kernel32.CreateMutexW(None, False, MUTEX_NAME)
@@ -1363,7 +1304,6 @@ def main():
     parser.add_argument("--speaker-on", action="store_true", help="Turn speaker on at launch")
     args = parser.parse_args()
 
-    # Single instance check
     mutex = _acquire_mutex()
     if mutex is None:
         logger.info("Another instance is already running. Signaling it to show.")

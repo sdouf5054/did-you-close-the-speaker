@@ -1,8 +1,3 @@
-"""
-Tapo P115 smart plug controller.
-Uses the `tapo` library for local API communication.
-"""
-
 import asyncio
 import logging
 from contextlib import asynccontextmanager
@@ -29,25 +24,22 @@ class TapoController:
             raise TimeoutError(f"No response from plug within {self.timeout:.1f}s") from None
 
     async def _connect(self):
-        """Connect to the Tapo device and return the device handle."""
         client = ApiClient(self.email, self.password)
         device = await client.p115(self.ip)
         return device
 
     async def turn_off(self) -> None:
-        """Turn off the plug with timeout."""
         async with self._timeout():
             device = await self._connect()
             await device.off()
 
     async def turn_on(self) -> None:
-        """Turn on the plug with timeout."""
         async with self._timeout():
             device = await self._connect()
             await device.on()
 
     async def get_status(self) -> dict | None:
-        """Get device info. Returns dict with status or None on failure."""
+        """Returns None on failure."""
         try:
             async with self._timeout():
                 device = await self._connect()

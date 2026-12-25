@@ -609,7 +609,6 @@ class MainWindow(QMainWindow):
         self.plug_state = PlugState.UNKNOWN
         self._workers: list[AsyncWorker] = []
         self._busy = False
-        self._shutdown_intercepted = False
         self._idle_turned_off = False  # tracks if idle timer turned off the speaker
         self._audio_was_playing = False  # previous tick's audio state
         self._audio_stop_time: float | None = None  # monotonic time when audio stopped
@@ -990,15 +989,6 @@ class MainWindow(QMainWindow):
         self._watchdog_thread.start()
         logger.info("Watchdog background thread started.")
 
-    def _wait_for_watchdog(self, timeout: float = 2.0):
-        """Block until the watchdog thread finishes or timeout expires."""
-        if self._watchdog_thread is not None:
-            self._watchdog_thread.done.wait(timeout=timeout)
-            if self._watchdog_thread.success:
-                logger.info("Watchdog completed successfully before session end.")
-            else:
-                logger.warning("Watchdog did not complete successfully (timeout or error).")
-
     def nativeEvent(self, event_type, message):
         if IS_WINDOWS and event_type == b"windows_generic_MSG":
             msg = ctypes.wintypes.MSG.from_address(int(message))
@@ -1012,7 +1002,6 @@ class MainWindow(QMainWindow):
                     self._idle_turned_off = False
                     self._audio_was_playing = False
                     self._audio_stop_time = None
-                    self._shutdown_intercepted = False
                     self._safe_power_in_progress = False
                     QTimer.singleShot(3000, self.refresh_status)
 
@@ -1045,7 +1034,6 @@ class MainWindow(QMainWindow):
                             "WM_QUERYENDSESSION — speaker still on, "
                             "REJECTING shutdown and bringing window to front."
                         )
-                        self._shutdown_intercepted = True
 
                         hwnd = int(self.winId())
                         try:
@@ -1063,7 +1051,6 @@ class MainWindow(QMainWindow):
                         logger.info(
                             "WM_QUERYENDSESSION — speaker is OFF, allowing shutdown."
                         )
-                        self._shutdown_intercepted = False
                         return True, 1
 
                 # Watchdog not enabled → allow shutdown
@@ -1086,7 +1073,6 @@ class MainWindow(QMainWindow):
                                 self._watchdog_thread.done.wait(timeout=WATCHDOG_TIMEOUT + 0.5)
                 else:
                     logger.info("WM_ENDSESSION (wParam=0) — shutdown cancelled.")
-                    self._shutdown_intercepted = False
                     self._safe_power_in_progress = False
                     try:
                         hwnd = int(self.winId())
@@ -1096,17 +1082,6 @@ class MainWindow(QMainWindow):
                 return True, 0
 
         return super().nativeEvent(event_type, message)
-
-    # Legacy helper kept for reference
-    async def _watchdog_turn_off(self):
-        """Quick turn-off with aggressive timeout for shutdown scenarios."""
-        quick = TapoController(
-            ip=self.controller.ip,
-            email=self.controller.email,
-            password=self.controller.password,
-            timeout=WATCHDOG_TIMEOUT,
-        )
-        await quick.turn_off()
 
     # ----- Startup speaker on -----
 

@@ -73,7 +73,7 @@ Shutdown  Sleep  Restart
         [Close]
 ```
 
-The block option stops a normal Windows shutdown/restart and brings the window up so you can use the Safe buttons. If you choose "Shut down anyway", or the PC goes to sleep, it tries to turn the speaker off first.
+The block option checks the plug when Windows shuts down or restarts. If the speaker is ON, it stops the shutdown and brings the window up so you can use the Safe buttons. If the plug does not answer within 2 seconds, it stops the shutdown once if the speaker was last seen ON, and otherwise lets it through. The app must be running, so turn on "Run at startup" as well. If you choose "Shut down anyway", or the PC goes to sleep, it tries to turn the speaker off first.
 
 **System Tray Menu**:
 ```

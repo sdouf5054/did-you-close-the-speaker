@@ -539,6 +539,7 @@ IDLE_VALUES  = [1, 3, 5, 10, 15, 20, 25, 30, 45, 60]
 # Watchdog shutdown helper — runs turn-off in a background thread
 # ---------------------------------------------------------------------------
 WATCHDOG_TIMEOUT = 4  # seconds — allow headroom for Tapo auth + network variance
+SHUTDOWN_CHECK_TIMEOUT = 2  # seconds; Windows treats a window as hung after 5 s, and the plug answered in 0.05-0.26 s
 
 STARTUP_RETRY_MS = 15_000
 STARTUP_RETRIES = 8  # about 2-3 min; in the logs one plug recovered after 21 s, another was still down at 31 s
@@ -593,6 +594,7 @@ class MainWindow(QMainWindow):
         self._watchdog_thread: _WatchdogThread | None = None  # background watchdog
         self._safe_power_in_progress = False  # True when Safe buttons initiated shutdown
         self._startup_retries_left = STARTUP_RETRIES
+        self._last_seen_on = False  # last state the plug confirmed; kept when plug_state becomes ERROR
 
         self._setup_ui()
         self._setup_tray()
@@ -843,6 +845,7 @@ class MainWindow(QMainWindow):
 
     def _on_idle_off_done(self):
         self.plug_state = PlugState.OFF
+        self._last_seen_on = False
         self.status_label.setText("● Speaker: OFF (idle)")
         self.status_label.setStyleSheet("color: #7f8c8d;")
         self.toggle_btn.setText("Turn Speaker ON")
@@ -942,7 +945,10 @@ class MainWindow(QMainWindow):
                 SWP_NOMOVE | SWP_NOSIZE | SWP_SHOWWINDOW
             ))
 
-        self.status_label.setText("⚠ Speaker ON — turn off first!")
+        if self.plug_state == PlugState.ON:
+            self.status_label.setText("⚠ Speaker ON — turn off first!")
+        else:
+            self.status_label.setText("⚠ Plug not responding!")
         self.status_label.setStyleSheet("color: #e74c3c;")
         logger.info("Window brought to front for safe power action.")
 
@@ -966,6 +972,16 @@ class MainWindow(QMainWindow):
         self._watchdog_thread = _WatchdogThread(self.controller)
         self._watchdog_thread.start()
         logger.info("Watchdog background thread started.")
+
+    def _refresh_status_blocking(self):
+        """Blocks the UI thread for up to SHUTDOWN_CHECK_TIMEOUT; plug_state is ERROR if the plug does not answer."""
+        quick = TapoController(
+            ip=self.controller.ip,
+            email=self.controller.email,
+            password=self.controller.password,
+            timeout=SHUTDOWN_CHECK_TIMEOUT,
+        )
+        self._on_status_result(asyncio.run(quick.get_status()))
 
     def nativeEvent(self, event_type, message):
         if IS_WINDOWS and event_type == b"windows_generic_MSG":
@@ -1006,17 +1022,22 @@ class MainWindow(QMainWindow):
                         )
                         return True, 1
 
-                    if self.plug_state in (PlugState.ON, PlugState.UNKNOWN, PlugState.ERROR):
-                        # Speaker still on → BLOCK shutdown
+                    self._refresh_status_blocking()
+                    if self.plug_state == PlugState.ON or self._last_seen_on:
+                        if self.plug_state == PlugState.ON:
+                            reason = "Speaker is still ON!"
+                        else:
+                            reason = "The plug is not responding, and the speaker was ON."
+                            self._last_seen_on = False  # an unreachable plug blocks only once
                         logger.info(
-                            "WM_QUERYENDSESSION — speaker still on, "
+                            f"WM_QUERYENDSESSION — plug state is {self.plug_state.value}, "
                             "REJECTING shutdown and bringing window to front."
                         )
 
                         hwnd = int(self.winId())
                         try:
                             ctypes.windll.user32.ShutdownBlockReasonCreate(
-                                hwnd, "Did You Close the Speaker? Speaker is still ON!"
+                                hwnd, f"Did You Close the Speaker? {reason}"
                             )
                         except Exception as e:
                             logger.warning(f"ShutdownBlockReasonCreate failed: {e}")
@@ -1025,9 +1046,8 @@ class MainWindow(QMainWindow):
                         return True, 0  # FALSE → reject shutdown
 
                     else:
-                        # Speaker is already OFF → allow shutdown
                         logger.info(
-                            "WM_QUERYENDSESSION — speaker is OFF, allowing shutdown."
+                            f"WM_QUERYENDSESSION — plug state is {self.plug_state.value}, allowing shutdown."
                         )
                         return True, 1
 
@@ -1134,6 +1154,7 @@ class MainWindow(QMainWindow):
         self._set_busy(False)
         if info and info.get("device_on") is not None:
             is_on = info["device_on"]
+            self._last_seen_on = is_on
             self.plug_state = PlugState.ON if is_on else PlugState.OFF
             state_text = "ON" if is_on else "OFF"
             state_color = "#27ae60" if is_on else "#7f8c8d"
@@ -1179,6 +1200,7 @@ class MainWindow(QMainWindow):
 
     def _on_toggle_done(self, turned_on: bool):
         self.plug_state = PlugState.ON if turned_on else PlugState.OFF
+        self._last_seen_on = turned_on
         if turned_on:
             self._safe_power_in_progress = False  # still set if a shutdown was cancelled before Windows queried this app
         state_text = "ON" if turned_on else "OFF"
